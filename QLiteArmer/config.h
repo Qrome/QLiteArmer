@@ -1,7 +1,14 @@
+/*
+ * QLiteArmer
+ * Copyright (c) 2026 David Payne
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the project root for the full license text.
+ */
+
 #pragma once
 #include <Arduino.h>
 
-#define VERSION "1.04"
+#define VERSION "1.05"
 
 
 #define SHOW_THROTTLE_PERCENT true

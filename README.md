@@ -73,7 +73,12 @@ This ensures predictable, pilot‑controlled arming behavior.
 ## 🛰 Telemetry System
 
 ### **GPS Telemetry**
-- Autodetects baud rate  (9600, 38400, 57600, 115200)
+- Background baud detection (115200, 9600, 38400, 57600, 19200, 230400, 4800)
+- Automatic temporary configuration for modern and legacy u-blox receivers
+- Targets 115200 baud and 10 Hz; falls back to 5 Hz when 10 Hz is not achieved
+- Measures actual GGA/NAV-PVT position output rate, including before satellite lock
+- Retains existing settings for NMEA receivers without supported u-blox configuration
+- Retries automatically for delayed startup or GPS connection loss
 - Home position lock  
 - Distance from home  
 - Bearing to home  
@@ -299,6 +304,17 @@ All links are affiliate links that help support the project at no additional cos
 - SerialPIO is used for GPS  
 - Requires careful initialization order  
 - LED initialization must occur before SerialPIO  
+- GPS uses a 1024-byte receive buffer for high-baud message bursts
+
+### **GPS Connection and Automatic Configuration**
+
+Connect GPS **TX to GP15 (RX)** and GPS **RX to GP14 (TX)**, with common ground and the supply required by the module. Both serial wires are needed for automatic configuration.
+
+GPS discovery runs in the background and does not require a satellite fix. The driver checks NMEA and UBX checksums, polls u-blox receiver identification, and probes configuration capabilities rather than relying on the module's product name. It supports modern `CFG-VALSET` and legacy `CFG-PRT`/`CFG-MSG`/`CFG-RATE` commands. This is intended to cover u-blox-based M10/M100, BN-180, BN-220, and similar modules; the actual receiver firmware determines support. Other manufacturers' NMEA receivers can be received, but their proprietary configuration commands are not implemented.
+
+For supported receivers, the driver requests 115200 baud, confirms communication, enables GGA/RMC, and disables common unused NMEA messages after the required messages are acknowledged. It requests 10 Hz and measures unique position epochs over four seconds after a settling period. A rejected or insufficient 10 Hz result triggers a 5 Hz request. The measured result is reported even if the receiver cannot reach 5 Hz. No satellite constellations or dynamic flight models are changed.
+
+All configuration is temporary: modern commands select **RAM only**, and no legacy save command is sent. A receiver reset can restore its saved settings, at which point the driver reconnects and configures it again. A failed baud switch triggers rediscovery and a fallback that avoids repeating the same baud switch; at retained low baud rates the requested output rate is limited to fit the serial link. If required message configuration is not acknowledged, the existing navigation rate is retained.
 
 ### **RP2040 vs RP2350**
 - Both fully supported  
@@ -377,5 +393,5 @@ CCW orientation
 
 ## 📄 License
 
-MIT License — free to modify, extend, and integrate.
+MIT License — free to modify, extend, and integrate. See [LICENSE](LICENSE) for the full terms.
 

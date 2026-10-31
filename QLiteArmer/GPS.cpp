@@ -1,3 +1,10 @@
+/*
+ * QLiteArmer
+ * Copyright (c) 2026 David Payne
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the project root for the full license text.
+ */
+
 #include "GPS.h"
 #include <string.h>
 
@@ -32,51 +39,6 @@ void GPS::begin(HardwareSerial &port) {
     resetState();
 }
 
-bool GPS::autodetectBaud(const uint32_t *baudList, size_t baudCount,
-                         uint32_t perBaudTimeoutMs) {
-    if (!_port) {
-        Serial.println("[GPS] no Serial1 Port!");
-        return false;
-    }
-
-    for (size_t i = 0; i < baudCount; i++) {
-        uint32_t baud = baudList[i];
-        Serial.print("[GPS] Trying baud: ");
-        Serial.println(baud);
-
-        _port->begin(baud);
-        delay(100);
-        resetState();
-
-        uint32_t start = millis();
-        while (millis() - start < perBaudTimeoutMs) {
-            while (_port->available()) {
-                char c = _port->read();
-                processByte(c);
-
-                if (_healthy) {
-                    Serial.print("[GPS] Connected with baud: ");
-                    Serial.println(baud);
-                    return true;
-                }
-            }
-        }
-        
-        // Tear down completely the the PIO instance
-        _port->end();
-        delay(50);
-    }
-    return false;
-}
-
-void GPS::update() {
-    if (!_port) return;
-    while (_port->available()) {
-        char c = _port->read();
-        processByte(c);
-    }
-}
-
 bool GPS::hasFix() const        { return _hasFix; }
 bool GPS::isHealthy() const     { return _healthy; }
 uint8_t GPS::getFixType() const { return _fixType; }
@@ -108,23 +70,7 @@ void GPS::resetState() {
     memset(_nmeaBuf, 0, sizeof(_nmeaBuf));
 }
 
-void GPS::processByte(char c) {
-    bool isNmeaChar =
-        (c == '$') ||
-        (c == ',') ||
-        (c == '.') ||
-        (c == '*') ||
-        (c == '+') ||
-        (c == '-') ||
-        (c == ' ') ||
-        (c >= '0' && c <= '9') ||
-        (c >= 'A' && c <= 'Z') ||
-        (c >= 'a' && c <= 'z') ||
-        (c == '\r') ||
-        (c == '\n');
-
-    if (!isNmeaChar) return;
-
+void GPS::processNmeaByte(char c) {
     if (c == '$') {
         _nmeaPos = 0;
         _nmeaBuf[_nmeaPos++] = c;
@@ -142,16 +88,29 @@ void GPS::processByte(char c) {
 
     if (_nmeaPos < NMEA_BUF_LEN - 1) {
         _nmeaBuf[_nmeaPos++] = c;
+    } else {
+        _nmeaPos = 0;
     }
 }
 
 void GPS::processSentence(const char *s) {
-    if (s[0] != '$') return;
-    if (s[1] != 'G') return;
-    if (s[2] != 'P' && s[2] != 'N') return;
-
-    //Serial.print("[NMEA] ");
-    //Serial.println(s);
+    if (strlen(s) < 10 || s[0] != '$' || s[6] != ',') return;
+    // Accept all standard GNSS talker IDs, but only checksum-valid sentences.
+    if (s[1] != 'G' && s[1] != 'B') return;
+    const char *star = strchr(s, '*');
+    if (!star || strlen(star + 1) != 2) return;
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    int hi = hex(star[1]), lo = hex(star[2]);
+    uint8_t checksum = 0;
+    for (const char *p = s + 1; p < star; ++p) checksum ^= *p;
+    if (hi < 0 || lo < 0 || checksum != ((hi << 4) | lo)) return;
+    // Detection must work indoors, before any position fix is available.
+    markTraffic();
 
     if (s[3] == 'G' && s[4] == 'G' && s[5] == 'A') parseGGA(s);
     else if (s[3] == 'R' && s[4] == 'M' && s[5] == 'C') parseRMC(s);
@@ -160,6 +119,7 @@ void GPS::processSentence(const char *s) {
 void GPS::parseGGA(const char *s) {
     const char *p = s;
     int field = 0;
+    char utcStr[20] = {0};
     char latStr[16] = {0};
     char lonStr[16] = {0};
     char ns = 0, ew = 0;
@@ -173,6 +133,7 @@ void GPS::parseGGA(const char *s) {
     auto flushField = [&](void) {
         buf[bufPos] = '\0';
         switch (field) {
+            case 1: strncpy(utcStr, buf, sizeof(utcStr) - 1); break;
             case 2: strncpy(latStr, buf, sizeof(latStr) - 1); break;
             case 3: ns = buf[0]; break;
             case 4: strncpy(lonStr, buf, sizeof(lonStr) - 1); break;
@@ -195,11 +156,22 @@ void GPS::parseGGA(const char *s) {
         }
     }
 
+    if (strlen(utcStr) >= 6) {
+        recordEpoch((uint32_t)(atof(utcStr) * 1000.0 + 0.5), 1);
+        _lastGgaMs = millis();
+    }
+    _fixType = fix;
+    _satCount = sats;
+    _hasFix = false;
+    if (fix < 1 || sats > 100) return;
     int32_t lat1e7 = 0, lon1e7 = 0;
     if (parseLatLon(latStr, ns, lat1e7) && parseLatLon(lonStr, ew, lon1e7)) {
-        if (sats > 40) return;
+        if (sats > 100) return;
         if (lat1e7 == 0 || lon1e7 == 0) return;
 
+        _havePosition = true;
+        _hasFix = true;
+        _lastPositionMs = millis();
         _lat = lat1e7;
         _lon = lon1e7;
         // Only allow home to auto‑set if fix is valid AND sats >= 6
@@ -261,13 +233,11 @@ void GPS::parseRMC(const char *s) {
     float sogKnots = parseFloat(sogStr);
     float cogDeg   = parseFloat(cogStr);
 
-    if (status == 'A') _hasFix = true;
+    if (status != 'A') { _hasFix = false; return; }
 
     float sogMs = sogKnots * 0.514444f;
     _groundSpeed = (uint16_t)(sogMs * 100.0f);
     _course = (uint16_t)(cogDeg * 10.0f);
-    _healthy = true;
-    _lastUpdateMs = millis();
 }
 
 bool GPS::parseLatLon(const char *field, char hemi, int32_t &out1e7) {
@@ -324,70 +294,6 @@ static float haversineDistM(int32_t lat1e7, int32_t lon1e7,
     return R * c;
 }
 
-
-void GPS::configureM10_VALSET() {
-    if (!_port) return;
-
-    const uint8_t disable_GSV[] = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x91,  0x00,0x00,0x00,0x00};
-    const uint8_t disable_GSA[] = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x8F,  0x00,0x00,0x00,0x00};
-    const uint8_t disable_VTG[] = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x8C,  0x00,0x00,0x00,0x00};
-    const uint8_t disable_GLL[] = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x8B,  0x00,0x00,0x00,0x00};
-    const uint8_t disable_GST[] = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x92,  0x00,0x00,0x00,0x00};
-
-    const uint8_t enable_GGA[]  = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x8A,  0x01,0x00,0x00,0x00};
-    const uint8_t enable_RMC[]  = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x8E,  0x01,0x00,0x00,0x00};
-
-    const uint8_t rate_1Hz[]    = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x21,  0xE8,0x03,0x00,0x00};
-
-    const uint8_t uart1_nmea[]  = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x11,  0x01,0x00,0x00,0x00};
-
-    const uint8_t save_cfg[]    = {0x01,0x00,0x00,0x00,  0x01,0x00,0x00,0x1F,  0x01,0x00,0x00,0x00};
-
-    sendVALSET(disable_GSV, sizeof(disable_GSV));
-    sendVALSET(disable_GSA, sizeof(disable_GSA));
-    sendVALSET(disable_VTG, sizeof(disable_VTG));
-    sendVALSET(disable_GLL, sizeof(disable_GLL));
-    sendVALSET(disable_GST, sizeof(disable_GST));
-
-    sendVALSET(enable_GGA, sizeof(enable_GGA));
-    sendVALSET(enable_RMC, sizeof(enable_RMC));
-
-    sendVALSET(rate_1Hz, sizeof(rate_1Hz));
-    sendVALSET(uart1_nmea, sizeof(uart1_nmea));
-
-    sendVALSET(save_cfg, sizeof(save_cfg));
-
-    Serial.println("[GPS] M10 configured using CFG‑VALSET");
-}
-
-void GPS::sendVALSET(const uint8_t *payload, uint16_t len) {
-    if (!_port) return;
-
-    uint8_t header[] = {0xB5, 0x62, 0x06, 0x8A};
-    uint16_t msgLen = len;
-
-    _port->write(header, 4);
-    _port->write((uint8_t)(msgLen & 0xFF));
-    _port->write((uint8_t)(msgLen >> 8));
-    _port->write(payload, len);
-
-    uint8_t ckA = 0, ckB = 0;
-
-    ckA += 0x06; ckB += ckA;
-    ckA += 0x8A; ckB += ckA;
-    ckA += (msgLen & 0xFF); ckB += ckA;
-    ckA += (msgLen >> 8);   ckB += ckA;
-
-    for (int i = 0; i < len; i++) {
-        ckA += payload[i];
-        ckB += ckA;
-    }
-
-    _port->write(ckA);
-    _port->write(ckB);
-
-    delay(50);
-}
 
 float GPS::getDistanceFromHomeM() const {
     return _distHomeM;

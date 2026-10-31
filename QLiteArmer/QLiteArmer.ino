@@ -1,4 +1,11 @@
 /*
+ * QLiteArmer
+ * Copyright (c) 2026 David Payne
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the project root for the full license text.
+ */
+
+/*
   HD_Amer — Auto‑Arming MSP Transmitter Firmware
   by David Payne (Qromer)
   Target MCU: Waveshare RP2040‑Zero
@@ -22,7 +29,8 @@ bool distFiltInit = false;
 CrossfireELRS crsf;
 PWMDriver pwm;
 Telemetry telemetry;
-SerialPIO SerialGPS(PIN_GPS_TX, PIN_GPS_RX); 
+// Buffer bursts at 115200 baud while telemetry services the other sensors.
+SerialPIO SerialGPS(PIN_GPS_TX, PIN_GPS_RX, 1024);
 GPS gps;
 
 // Shared across cores — volatile for safety
@@ -199,17 +207,8 @@ void setup1() {
     delay(200);
 
     // GPS on SerialPIO using pins 14 (TX) and 15 (RX)
-    static const uint32_t gpsBauds[] = {9600, 38400, 57600, 115200};
     gps.begin(SerialGPS);
-
-    Serial.println("[GPS] Starting autodetect...");
-    bool gpsOK = gps.autodetectBaud(gpsBauds, 4, 900);
-
-    if (gpsOK) {
-        Serial.println("[GPS] Autodetect successful.");
-    } else {
-        Serial.println("[GPS] WARNING: No GPS detected.");
-    }
+    gps.startConnection(); // Discovery and configuration advance in gps.update().
 
     // Start state machine
     enterState(STATE_BOOT_DETECT);
