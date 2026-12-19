@@ -6,6 +6,7 @@
  */
 
 #include <sys/_stdint.h>
+#include "MspRequestParser.h"
 /*
 bf_msp.cpp — Betaflight MSP Protocol Implementation
 
@@ -112,22 +113,7 @@ static CrossfireELRS* _elrs = nullptr;
 // -------------------------------------------------------
 // MSP Request Parser State Machine
 // -------------------------------------------------------
-typedef enum {
-    MSP_PARSE_IDLE,
-    MSP_PARSE_HEADER_M,
-    MSP_PARSE_DIRECTION,
-    MSP_PARSE_LEN,
-    MSP_PARSE_CMD,
-    MSP_PARSE_PAYLOAD,
-    MSP_PARSE_CHECKSUM
-} MspParseState;
-
-static MspParseState _parseState = MSP_PARSE_IDLE;
-static uint8_t _parseLen = 0;
-static uint8_t _parseCmd = 0;
-static uint8_t _parseChecksum = 0;
-static uint8_t _parseIdx = 0;
-static uint8_t _parseBuf[64];
+static MspRequestParser requestParser;
 
 static bool gpsFlashState = false;
 static uint32_t gpsFlashMs = 0;
@@ -768,7 +754,7 @@ void bf_msp_init(HardwareSerial& serial, Telemetry& telemetry, CrossfireELRS& el
     _firstbeatStep = 0;
     _heartbeatStep = 0;
     _osdStep = 0;
-    _parseState = MSP_PARSE_IDLE;
+    requestParser.reset();
     _seenApiVersion = false;
     _seenFcName = false;
     _seenStatusEx = false;
@@ -786,82 +772,25 @@ void bf_msp_init(HardwareSerial& serial, Telemetry& telemetry, CrossfireELRS& el
 // =======================================================
 void bf_msp_parse_incoming() {
     if (!_serial) return;
-
-    while (_serial->available()) {
-        uint8_t c = _serial->read();
-
-        switch (_parseState) {
-            case MSP_PARSE_IDLE:
-                if (c == '$') _parseState = MSP_PARSE_HEADER_M;
-                break;
-
-            case MSP_PARSE_HEADER_M:
-                _parseState = (c == 'M') ? MSP_PARSE_DIRECTION : MSP_PARSE_IDLE;
-                break;
-
-            case MSP_PARSE_DIRECTION:
-                // '<' = request to us, '>' = response — ignore responses
-                if (c == '<') {
-                    _parseState = MSP_PARSE_LEN;
-                    _parseChecksum = 0;
-                    _parseIdx = 0;
-                } else {
-                    _parseState = MSP_PARSE_IDLE;
-                }
-                break;
-
-            case MSP_PARSE_LEN:
-                _parseLen = c;
-                _parseChecksum ^= c;
-                _parseState = MSP_PARSE_CMD;
-                break;
-
-            case MSP_PARSE_CMD:
-                _parseCmd = c;
-                // Track FC_NAME only when the goggles REQUEST it
-                if (_parseCmd == MSP_FC_NAME) {
-                    _seenFcName = true;
-                }
-                _parseChecksum ^= c;
-                _parseIdx = 0;
-                _parseState =
-                    (_parseLen > 0) ? MSP_PARSE_PAYLOAD : MSP_PARSE_CHECKSUM;
-                break;
-
-            case MSP_PARSE_PAYLOAD:
-                _parseBuf[_parseIdx++] = c;
-                _parseChecksum ^= c;
-                if (_parseIdx >= _parseLen) {
-                    _parseState = MSP_PARSE_CHECKSUM;
-                }
-                break;
-
-            case MSP_PARSE_CHECKSUM:
-                if (c == _parseChecksum) {
-                    // Respond first, then update detection state
-                    //Serial.print("[MSP] POLL CMD: 0x");
-                    //Serial.println(_parseCmd, HEX);
-                    bf_msp_handle_request(_parseCmd);
-                    bf_msp_detect_vtx(_parseCmd);
-                    // In bf_msp_parse_incoming() checksum case — temporary poll logger
-                    if (!_initialised) {
-                        _initialised = true;
-                        _firstbeatPending = true;
-                        _firstbeatStep = 0;
-                        _firstbeatMs = millis();
-                        if (Serial)
-                            Serial.println("[MSP] First valid frame received.");
-                    }
-                }
-                _parseState = MSP_PARSE_IDLE;
-                break;
-
-            default:
-                _parseState = MSP_PARSE_IDLE;
-                break;
+    // Bound both malformed streams and request floods per OSD pass.
+    uint16_t budget = 128;
+    uint8_t command = 0;
+    while (budget-- && _serial->available()) {
+        if (!requestParser.feed(uint8_t(_serial->read()), millis(), command)) continue;
+        if (command == MSP_FC_NAME) _seenFcName = true;
+        bf_msp_handle_request(command);
+        bf_msp_detect_vtx(command);
+        if (!_initialised) {
+            _initialised = true;
+            _firstbeatPending = true;
+            _firstbeatStep = 0;
+            _firstbeatMs = millis();
+            if (Serial) Serial.println("[MSP] First valid frame received.");
         }
     }
 }
+
+bool bf_msp_has_connection() { return _initialised; }
 
 // =======================================================
 // PUBLIC — bf_msp_firstbeat_start()

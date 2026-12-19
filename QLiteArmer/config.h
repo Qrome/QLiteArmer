@@ -8,7 +8,15 @@
 #pragma once
 #include <Arduino.h>
 
-#define VERSION "1.05"
+#define VERSION "1.06"
+
+// Request 10 Hz where supported; measured/rejected 10 Hz falls back to 5 Hz.
+// Set to 5 to retain the v1.06 GPS rate. Settings are temporary on the receiver.
+#ifndef GPS_TARGET_RATE_HZ
+#define GPS_TARGET_RATE_HZ 10
+#endif
+static_assert(GPS_TARGET_RATE_HZ == 5 || GPS_TARGET_RATE_HZ == 10,
+              "GPS_TARGET_RATE_HZ must be 5 or 10");
 
 
 #define SHOW_THROTTLE_PERCENT true
@@ -47,6 +55,19 @@ static const ChannelMap CH_MAP[8] = {
 };
 
 static const uint8_t throttleIndex = 2; //0 based index so 2 = CH3
+// Mark EVERY ESC output here (e.g. (1u << 2) | (1u << 5) for CH3 + CH6).
+// Also set each marked channel's CH_MAP failsafeUs to its motor-stopped value.
+static const uint8_t MOTOR_OUTPUT_MASK = (1u << throttleIndex);
+static const uint16_t MOTOR_RELEASE_TOLERANCE_US = 100;
+static const uint32_t MOTOR_RELEASE_HOLD_MS = 200;
+static const uint32_t RC_FRAME_TIMEOUT_MS = 100;
+static const uint32_t RC_STALL_TIMEOUT_US = 100000;
+static const uint32_t RC_GUARD_INTERVAL_US = 5000;
+static const uint32_t RC_WATCHDOG_TIMEOUT_MS = 500;
+// The watchdog is serviced only after RC parsing and PWM application complete.
+static_assert(throttleIndex < 8, "Throttle channel must be a PWM output");
+static_assert(RC_WATCHDOG_TIMEOUT_MS * 1000 > RC_STALL_TIMEOUT_US + RC_GUARD_INTERVAL_US,
+              "Interrupt failsafe must precede the watchdog reset");
 static const char* CraftName = "QLITE";  // Use uppercase and numbers
 
 // ======================================================

@@ -63,8 +63,8 @@ This project includes a full custom character map matching Betaflight’s Displa
 Arming is now **100% PWM‑based**:
 
 - Uses RC Channel 5 (default)
-- Arms when PWM > threshold (default: 1700 µs)
-- Disarms when PWM < threshold  
+- Arms when the RC Channel 5 value is at least 1700 µs for 150 ms (defaults)
+- Disarms when the RC Channel 5 value is below 1600 µs for 150 ms (defaults)
 
 This ensures predictable, pilot‑controlled arming behavior.
 
@@ -75,7 +75,7 @@ This ensures predictable, pilot‑controlled arming behavior.
 ### **GPS Telemetry**
 - Background baud detection (115200, 9600, 38400, 57600, 19200, 230400, 4800)
 - Automatic temporary configuration for modern and legacy u-blox receivers
-- Targets 115200 baud and 10 Hz; falls back to 5 Hz when 10 Hz is not achieved
+- Targets 115200 baud and 10 Hz navigation updates, with verified 5 Hz fallback
 - Measures actual GGA/NAV-PVT position output rate, including before satellite lock
 - Retains existing settings for NMEA receivers without supported u-blox configuration
 - Retries automatically for delayed startup or GPS connection loss
@@ -110,11 +110,12 @@ QLiteArmer includes a hardware‑accurate servo expander:
 - 8 PWM outputs  
 - Per‑channel min/max mapping  
 - Per‑channel failsafe values  
-- Frequency‑matched output  
+- Fixed 50 Hz PWM output (20 ms period)  
 - CRSF/ELRS channel passthrough  
 - Ultra‑stable RP2040 hardware PWM  
 
 Define individual channel range and failsafe in the config.h file:
+This example customizes CH6 to an expanded 500–2500 µs range; the default is 988–2012 µs.
 ```C
 static const ChannelMap CH_MAP[8] = {
     {988, 2012, 1500},   // CH1
@@ -122,7 +123,7 @@ static const ChannelMap CH_MAP[8] = {
     {988, 2012, 1000},   // CH3 (Throttle failsafe = 1000)
     {988, 2012, 1500},   // CH4 
     {988, 2012, 1500},   // CH5
-    {500, 2500, 1500},   // CH6 (expanded range)
+    {500, 2500, 1500},   // CH6 (expanded range example)
     {988, 2012, 1500},   // CH7
     {988, 2012, 1500}    // CH8
 };
@@ -146,7 +147,32 @@ Each `CH_MAP` entry is `{minUs, maxUs, failsafeUs}`. The third value controls th
 
 Use the range and stopped-throttle value required by your ESC; a bidirectional ESC may require a neutral value instead. Save the configuration, rebuild, and upload the firmware after making changes.
 
-With the propeller removed, verify that the motor remains stopped during startup, when QLiteArmer is restarted while the ESC stays powered, and when the radio link is lost. **Live throttle resumes automatically when valid ELRS channel data returns**, so a raised throttle stick can restart the motor. Channel 5's HD/VTX arming state does not gate the ESC PWM outputs; do not treat it as a motor safety lock.
+With the propeller removed, verify that the motor remains stopped during startup, when QLiteArmer is restarted while the ESC stays powered, and when the radio link is lost. **Motor outputs now require the stopped-throttle position before release after startup or RC link loss.** Non-motor servo outputs recover immediately when valid channel data returns. Mark every ESC output in `MOTOR_OUTPUT_MASK`; only CH3 is marked by default. Channel 5's HD/VTX arming state does not gate the ESC PWM outputs; do not treat it as a motor safety lock.
+
+---
+
+## v1.06 — RC Control Isolation and Stall Protection
+
+- Dedicated RC core for fast startup and control independent of GPS/OSD initialization.
+- Added control-stall failsafe and hardware watchdog protection.
+- Added stopped-throttle recovery interlock for configured motor outputs.
+- Fixed MSP request parsing bounds and consolidated VTX serial ownership.
+- GPS auto-configuration targets 10 Hz with verified 5 Hz fallback; existing OSD layout and heading retention are preserved.
+
+Core 0 exclusively owns CRSF/ELRS reception, PWM updates, and bounded optional receiver-telemetry TX. Core 1 owns GPS, barometer/ADC, MSP/VTX communication, OSD, LEDs, and USB logging. The cores exchange bounded snapshots/telemetry frames through queues with no locks or waiting. A full queue drops optional data; a stopped OSD core does not request a reset of a working RC core. Each core has a separate 8 KB stack.
+
+A dedicated hardware timer interrupt checks control progress every 5 ms. Missing valid RC channel frames for 100 ms applies every output's configured `failsafeUs`. A control-loop gap of 100 ms latches a control fault and applies failsafe at the next alarm check, nominally within 100-105 ms if interrupts can run. The control loop cannot restore normal outputs after this fault. Only a completed RC/PWM pass services the 500 ms hardware watchdog; the timer interrupt never services it. If the RC core cannot progress, the watchdog resets the processor even if interrupts have stopped. These are configured thresholds, not measured end-to-end motor-stop times: the PWM period is 20 ms, and ESC behavior during missing pulses/reset depends on the ESC and must be checked.
+
+On every boot (including watchdog recovery) and after RC link loss, outputs marked in `MOTOR_OUTPUT_MASK` remain at their configured failsafe values until all marked channels are held within 100 microseconds of their configured stopped-throttle values for 200 ms with fresh RC data. Non-motor outputs can respond while motors remain inhibited. The default mask is CH3 only. For a second ESC on CH6, use `(1u << 2) | (1u << 5)` and configure **both** ESC failsafe values. A neutral-stop bidirectional ESC needs its correct neutral value. No watchdog or interlock can infer which outputs actually have motors connected.
+
+The MSP parser rejects requests longer than 64 bytes, consumes request payloads without storing them, checks checksums, and abandons partial packets after a 30 ms byte gap. VTX reception uses one parser rather than two competing readers. The OSD renderer, compass/home-arrow retention, unit selection, and layout are unchanged. GPS auto-configuration targets 10 Hz with verified 5 Hz fallback; unknown receivers with unsupported configuration commands keep their existing settings.
+
+### v1.06 firmware downloads — Waveshare RP2040 Zero
+
+- [Imperial — QLiteArmer.ino.v1.06_imperial.uf2](QLiteArmer.ino.v1.06_imperial.uf2)
+- [Metric — QLiteArmer.ino.v1.06_metric.uf2](QLiteArmer.ino.v1.06_metric.uf2)
+
+Copy only the selected UF2 file to the board's `RPI-RP2` bootloader drive. Both variants include the v1.06 RC safety changes. The older v1.05 files do not include these protections. When building from source, select the desired units with `OSD_UNITS` in `QLiteArmer/config.h`.
 
 ---
 
@@ -204,7 +230,7 @@ These are the recommended components for building a complete QLiteArmer module.
 All links are affiliate links that help support the project at no additional cost.
 
 ### **Core Components**
-- **QLiteAmer PCB Board by Qrome**  
+- **QLiteArmer PCB Board by Qrome**  
   https://www.etsy.com/shop/BSRC?section_id=59459029
 
 - **RP2040‑Zero**  
@@ -287,11 +313,13 @@ All links are affiliate links that help support the project at no additional cos
 ### **Core 0 (Time‑Critical)**
 - CRSF/ELRS UART  
 - PWM output generation  
-- MSP heartbeat  
+- Bounded optional CRSF telemetry transmission  
+- Independent control-stall alarm and hardware watchdog  
 - Channel mapping  
 - Failsafe handling  
 
 ### **Core 1 (Telemetry + OSD)**
+- Sole owner of the MSP/VTX UART, parser, and heartbeat  
 - MSP DisplayPort  
 - GPS parsing  
 - Barometer updates  
@@ -312,13 +340,21 @@ Connect GPS **TX to GP15 (RX)** and GPS **RX to GP14 (TX)**, with common ground 
 
 GPS discovery runs in the background and does not require a satellite fix. The driver checks NMEA and UBX checksums, polls u-blox receiver identification, and probes configuration capabilities rather than relying on the module's product name. It supports modern `CFG-VALSET` and legacy `CFG-PRT`/`CFG-MSG`/`CFG-RATE` commands. This is intended to cover u-blox-based M10/M100, BN-180, BN-220, and similar modules; the actual receiver firmware determines support. Other manufacturers' NMEA receivers can be received, but their proprietary configuration commands are not implemented.
 
-For supported receivers, the driver requests 115200 baud, confirms communication, enables GGA/RMC, and disables common unused NMEA messages after the required messages are acknowledged. It requests 10 Hz and measures unique position epochs over four seconds after a settling period. A rejected or insufficient 10 Hz result triggers a 5 Hz request. The measured result is reported even if the receiver cannot reach 5 Hz. No satellite constellations or dynamic flight models are changed.
+For supported receivers, the driver requests 115200 baud, confirms communication, enables GGA/RMC, and disables common unused NMEA messages after the required messages are acknowledged. The current source defaults to a 10 Hz target, selected in `QLiteArmer/config.h`:
+
+```C
+#define GPS_TARGET_RATE_HZ 10  // Choose 5 or 10
+```
+
+The driver measures unique position epochs over four seconds after a one-second settling period. A rejected or unacknowledged 10 Hz request, or a measured rate below 9 Hz, triggers a 5 Hz request and another measurement. Receivers with no position timestamps yet are allowed to finish acquisition before the rate is judged. Setting `GPS_TARGET_RATE_HZ` to `5` skips the 10 Hz request. At a retained baud below 38400, output is capped at 5 Hz, or 1 Hz below 9600. The final measured rate is reported even if the receiver cannot reach 5 Hz. No satellite constellations or dynamic flight models are changed.
+
+The v1.06 Imperial and Metric UF2 files linked above include the restored 10 Hz target and automatic 5 Hz fallback. Increasing navigation update rate does not itself increase the number of satellites used in the position solution.
 
 All configuration is temporary: modern commands select **RAM only**, and no legacy save command is sent. A receiver reset can restore its saved settings, at which point the driver reconnects and configures it again. A failed baud switch triggers rediscovery and a fallback that avoids repeating the same baud switch; at retained low baud rates the requested output rate is limited to fit the serial link. If required message configuration is not acknowledged, the existing navigation rate is retained.
 
 ### **RP2040 vs RP2350**
 - Both fully supported  
-- LED color order differs between boards (Red and Green are swapted)  
+- LED color order differs between boards (red and green are swapped)  
 - Auto‑detected via compile‑time selection  
 
 ---
@@ -339,7 +375,7 @@ static const ChannelMap CH_MAP[8] = {
     {988, 2012, 1000},   // CH3 (Throttle failsafe = 1000)
     {988, 2012, 1500},   // CH4 
     {988, 2012, 1500},   // CH5
-    {500, 2500, 1500},   // CH6 (expanded range)
+    {988, 2012, 1500},   // CH6
     {988, 2012, 1500},   // CH7
     {988, 2012, 1500}    // CH8
 };
@@ -356,8 +392,11 @@ Default:
 - R2 = 7.5k  
 
 ### **Telemetry Rates**
-- Battery: 5 Hz  
-- Altitude: 5 Hz  
+- CRSF battery, altitude, and vario telemetry: scheduled at 10 Hz
+- Barometer sampling: scheduled at 20 Hz
+- Battery ADC sampling: scheduled at 50 Hz
+
+These are firmware scheduling rates; sensor reads, radio delivery, and OSD refresh can occur at different rates.
 
 ### **Units**
 - Metric or Imperial  

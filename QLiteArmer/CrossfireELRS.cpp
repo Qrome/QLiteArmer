@@ -23,6 +23,7 @@ void CrossfireELRS::begin(int rxPin, int txPin) {
     for (uint8_t i = 0; i < 16; ++i) channels[i] = 0;
     Serial2.setRX(rxPin);
     Serial2.setTX(txPin);
+    Serial2.setFIFOSize(512);
     Serial2.begin(420000);
 }
 
@@ -137,4 +138,21 @@ float CrossfireELRS::getChannelPercentBipolar(uint8_t i) {
     // Useful for stick axes (roll/pitch/yaw) where you want -100%..+100%
     // centered on the stick's neutral position rather than 0%..100%.
     return (getChannelPercent(i) - 50.0f) * 2.0f;
+}
+
+RcSnapshot CrossfireELRS::snapshot() const {
+    RcSnapshot result;
+    for (uint8_t i = 0; i < 16; ++i) result.channels[i] = channels[i];
+    result.lastFrameMs = lastPacketTime;
+    result.linkActive = crsfLinkActive;
+    result.linkQuality = linkQuality;
+    return result;
+}
+
+void CrossfireELRS::applySnapshot(const RcSnapshot &state) {
+    for (uint8_t i = 0; i < 16; ++i) channels[i] = state.channels[i];
+    lastPacketTime = state.lastFrameMs;
+    crsfLinkActive = state.linkActive;
+    linkQuality = state.linkQuality;
+    checkTimeout();
 }

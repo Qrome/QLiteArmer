@@ -14,8 +14,11 @@ public:
     // Starts every output at its configured failsafe, including smoothing.
     void begin(const uint8_t* pins, uint8_t count);
     void writeUs(uint8_t ch, uint16_t us);
-    // Live control resumes automatically; no throttle-low interlock.
+    // RcControl supplies link/interlock permission independently per channel.
     void writeFromCRSF(uint8_t ch, uint16_t raw, bool activeLink);
+    uint16_t mappedUs(uint8_t ch, uint16_t raw) { return crsfToUs(ch, raw); }
+    // IRQ-safe, integer-only register writes. Caller excludes concurrent writes.
+    void forceFailsafeFromISR();
 
 private:
     uint8_t outputPins[8] = {0};

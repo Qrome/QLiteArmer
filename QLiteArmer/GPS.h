@@ -69,7 +69,7 @@ private:
     uint32_t _baud = 0, _stateMs = 0, _lastTrafficMs = 0;
     uint32_t _lastPositionMs = 0, _lastGgaMs = 0;
     uint32_t _epoch = 0, _epochCount = 0, _observeCount = 0;
-    uint8_t _epochSource = 0, _scanIndex = 0, _step = 0, _targetHz = 10;
+    uint8_t _epochSource = 0, _scanIndex = 0, _step = 0, _targetHz = 5;
     bool _seenTraffic = false, _versionSeen = false, _modern = false;
     bool _pollSent = false, _waiting = false, _essentialOK = true;
     bool _havePosition = false, _haveEpoch = false;

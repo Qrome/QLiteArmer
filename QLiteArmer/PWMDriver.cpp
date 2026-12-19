@@ -78,3 +78,9 @@ void PWMDriver::writeFromCRSF(uint8_t ch, uint16_t raw, bool activeLink) {
     }
     writeUs(ch, us);
 }
+
+void __not_in_flash_func(PWMDriver::forceFailsafeFromISR)() {
+    for (uint8_t i = 0; i < outputCount; ++i) {
+        pwm_set_gpio_level(outputPins[i], CH_MAP[i].failsafeUs);
+    }
+}

@@ -6,6 +6,7 @@
  */
 
 #include "GPS.h"
+#include "config.h"
 #include <string.h>
 
 namespace {
@@ -257,7 +258,7 @@ void GPS::connectionUpdate() {
                 return;
             }
             // At a retained low baud, keep two NMEA streams within the link budget.
-            sendRate(_baud >= 38400 ? 10 : _baud >= 9600 ? 5 : 1);
+            sendRate(_baud >= 38400 ? GPS_TARGET_RATE_HZ : _baud >= 9600 ? 5 : 1);
             return;
         }
         const uint32_t modernKeys[] = {0x209100bb, 0x209100ac, 0x209100c5,
@@ -277,7 +278,11 @@ void GPS::connectionUpdate() {
         if (!_ack && elapsed < ACK_MS) return;
         if (_ack != 1) {
             Serial.print("[GPS] Rate request not acknowledged: "); Serial.println(_targetHz);
-            if (_targetHz == 10) { sendRate(5); return; }
+            if (_targetHz == 10) {
+                Serial.println("[GPS] Falling back to 5 Hz");
+                sendRate(5);
+                return;
+            }
         }
         beginObservation();
         return;
@@ -289,7 +294,7 @@ void GPS::connectionUpdate() {
         }
         if (_step == 2) {
             // Some receivers omit UTC before acquisition. Do not mistake that for
-            // a failed 10 Hz configuration; wait for measurable position epochs.
+            // a failed rate configuration; wait for measurable position epochs.
             if (_epochCount != _observeCount) {
                 _step = 1; _observeCount = _epochCount; _stateMs = millis();
             }
@@ -307,10 +312,14 @@ void GPS::connectionUpdate() {
             return;
         }
         _measuredHz = (_epochCount - _observeCount) * 1000.0f / elapsed;
-        if (_targetHz == 10 && _measuredHz < 8.0f) {
+        // Allow modest arrival jitter/count-window error, but reject rates
+        // substantially below the requested 10 Hz (including clamped 5 Hz).
+        if (_targetHz == 10 && _measuredHz < 9.0f) {
             Serial.println("[GPS] 10 Hz not achieved; requesting 5 Hz");
             sendRate(5);
-        } else reportConnection();
+            return;
+        }
+        reportConnection();
         return;
     case ConnectionState::Running:
         if (!_healthy) {

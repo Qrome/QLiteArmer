@@ -7,6 +7,7 @@
 
 #include "Telemetry.h"
 #include "config.h"
+#include "RcTransport.h"
 
 // -------------------------------------------------------
 // CRSF Frame Type Constants
@@ -376,11 +377,12 @@ void Telemetry::sendVario() {
 //   [3..N]  Payload bytes
 //   [N+1]   CRC8 checksum       (covers frame type + payload only)
 //
-// NOTE: Serial2 is owned by CrossfireELRS — we use it
-//       here for telemetry TX only, never reconfigure it
+// Serial2 is owned exclusively by RcControl/CrossfireELRS on core 0.
+// This core queues complete telemetry frames and never touches that UART.
 // -------------------------------------------------------
 void Telemetry::sendFrame(uint8_t frameType, const uint8_t* payload,
                           uint8_t payloadLen) {
+    if (!payload || payloadLen > 60) return;
     // Total frame length field = type byte (1) + payload + CRC (1)
     uint8_t frameLen = 1 + payloadLen + 1;
 
@@ -393,14 +395,17 @@ void Telemetry::sendFrame(uint8_t frameType, const uint8_t* payload,
     }
     uint8_t crc = crsf_crc8(crcBuf, 1 + payloadLen);
 
-    // Transmit complete frame over Serial2
-    // Serial2 is configured by CrossfireELRS — do NOT reinitialise here
-    Serial2.write(CRSF_ADDRESS_FLIGHT_CONTROLLER);  // [0] destination
-    Serial2.write(frameLen);                        // [1] frame length
-    Serial2.write(frameType);                       // [2] frame type
+    // Pass a complete frame to the RC core. Never access its UART from here.
+    CrsfTxFrame frame;
+    frame.createdMs = millis();
+    frame.length = payloadLen + 4;
+    frame.bytes[0] = CRSF_ADDRESS_FLIGHT_CONTROLLER;
+    frame.bytes[1] = frameLen;
+    frame.bytes[2] = frameType;
     for (uint8_t i = 0; i < payloadLen; i++) {
-        Serial2.write(payload[i]);  // [3..N] payload
+        frame.bytes[3 + i] = payload[i];
     }
-    Serial2.write(crc);  // [N+1] checksum
+    frame.bytes[3 + payloadLen] = crc;
+    crsfTelemetryTx.push(frame); // Full queue drops optional telemetry, never waits.
 }
 

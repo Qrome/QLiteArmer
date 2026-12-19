@@ -46,6 +46,7 @@ void bf_msp_init(HardwareSerial& serial, Telemetry& telemetry, CrossfireELRS& el
 // Call every loop() on the MSP core
 // Reads incoming bytes from the Air Unit and responds to polls
 void bf_msp_parse_incoming();
+bool bf_msp_has_connection(); // One checksum-valid request has been received.
 
 // Call once to trigger the initial config burst
 // Used by state_machine.cpp when VTX connection is confirmed
